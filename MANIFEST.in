@@ -1,0 +1,35 @@
+include LICENSE README_PYPI.md pyproject.toml
+include 01_SOURCE_CODE/redactor.py
+recursive-include 01_SOURCE_CODE/mcp_server *.py
+recursive-include 01_SOURCE_CODE/pei *.py
+recursive-include 01_SOURCE_CODE/ceicle *.py
+recursive-include 01_SOURCE_CODE/research *.py
+
+# Exclude development-only / personal historical project modules & local artifacts
+exclude 01_SOURCE_CODE/pei/*_curriculum.py
+exclude 01_SOURCE_CODE/pei/historical_*.py
+exclude 01_SOURCE_CODE/pei/external_acquisition.py
+exclude 01_SOURCE_CODE/pei/scheduled_acquisition.py
+exclude 01_SOURCE_CODE/pei/planner.py
+exclude 01_SOURCE_CODE/ceicle/pipeline.py
+exclude 01_SOURCE_CODE/research/research_engine.py
+prune 02_MODELS
+prune 03_DATASETS
+prune 04_TRAINING
+prune 05_CHECKPOINTS
+prune 05_MODELS
+prune 06_EVALUATION
+prune 07_LOGS
+prune 08_BACKUPS
+prune 09_MANIFESTS
+prune 10_NOTEBOOKS
+prune DEVFORGE_V2
+prune docs
+prune experiments
+prune kaggle_artifacts
+prune kaggle_output
+prune kaggle_output_14b5
+prune kaggle_temp
+prune scratch
+prune tests
+global-exclude *.db *.sqlite *.sqlite3 *.db-wal *.db-shm *.safetensors *.pt *.pth *.bin *.zip *.log *.pem *.key *_vault.json .env .env.*

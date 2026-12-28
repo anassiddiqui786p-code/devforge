@@ -1,0 +1,5 @@
+# Controlled MCP-01 dependencies (installed strictly inside isolated .venv_mcp)
+# Official Model Context Protocol Python SDK supporting STDIO & MCP 2025-11-25/2025-03-26/2024-11-05
+mcp==1.26.0
+sse-starlette==2.2.1
+starlette==0.45.3

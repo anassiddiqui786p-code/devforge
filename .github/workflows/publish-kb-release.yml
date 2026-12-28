@@ -1,0 +1,32 @@
+name: Verify Signed Official Knowledge Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. kb-v1.0.0)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release:
+    if: github.repository == 'anassiddiqui786p-code/devforge'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Verify embedded trust root metadata
+        run: |
+          python - << 'EOF'
+          import sys
+          sys.path.insert(0, "01_SOURCE_CODE")
+          from pei.official_trust_roots import get_embedded_trust_ring
+          ring = get_embedded_trust_ring()
+          print("Embedded trust roots:", [(e.key_id, e.status) for e in ring.list_entries()])
+          EOF

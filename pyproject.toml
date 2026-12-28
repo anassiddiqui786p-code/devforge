@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "devforge-mcp"
+version = "0.6.0"
+description = "Local-first Personal Engineering Intelligence and Ed25519-signed Official Knowledge MCP server."
+readme = "README_PYPI.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [
+  { name = "Anas Siddiqui" }
+]
+keywords = ["mcp", "model-context-protocol", "engineering-intelligence", "sqlite", "ed25519"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development",
+]
+dependencies = [
+  "anyio>=4.8.0,<5.0.0",
+  "cryptography>=44.0.0",
+  "httpx>=0.28.0,<1.0.0",
+  "mcp>=1.26.0,<2.0.0",
+  "pydantic>=2.10.0,<3.0.0",
+  "sse-starlette>=2.2.1,<4.0.0",
+  "starlette>=0.45.0,<1.0.0",
+  "uvicorn>=0.34.0,<1.0.0",
+]
+
+[project.scripts]
+devforge-mcp = "mcp_server.__main__:main"
+devforge-kb = "mcp_server.cli_kb:main"
+
+[project.urls]
+Homepage = "https://github.com/anassiddiqui786p-code/devforge"
+Repository = "https://github.com/anassiddiqui786p-code/devforge"
+Issues = "https://github.com/anassiddiqui786p-code/devforge/issues"
+
+[tool.setuptools]
+package-dir = { "" = "01_SOURCE_CODE" }
+py-modules = ["redactor"]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["01_SOURCE_CODE"]
+include = ["mcp_server", "pei", "ceicle", "research"]
+exclude = ["connectors*", "dataset_studio*", "desktop*", "inference*", "kaggle_runtime*", "training_lifecycle*"]
