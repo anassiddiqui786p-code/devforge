@@ -95,6 +95,30 @@ class DistributionChannel(Protocol):
         ...
 
 
+def _http_get_json(
+    client: httpx.Client,
+    url: str,
+    *,
+    allow_loopback_http: bool,
+    max_redirects: int = 3,
+    allow_404: bool = False,
+) -> Optional[Any]:
+    """Perform bounded redirect-validated HTTPS GET returning parsed JSON (or None on allowed 404)."""
+    cur_url = _validate_channel_url(url, allow_loopback_http=allow_loopback_http)
+    for _ in range(max_redirects + 1):
+        resp = client.get(cur_url, follow_redirects=False)
+        if allow_404 and resp.status_code == 404:
+            return None
+        if resp.status_code in (301, 302, 303, 307, 308):
+            loc = resp.headers.get("location") or ""
+            next_url = urllib.parse.urljoin(cur_url, loc)
+            cur_url = _validate_channel_url(next_url, allow_loopback_http=allow_loopback_http)
+            continue
+        resp.raise_for_status()
+        return resp.json()
+    raise DistributionChannelError(f"Exceeded max redirects ({max_redirects}) fetching {url!r}.")
+
+
 def _download_bounded(
     client: httpx.Client,
     url: str,
@@ -199,11 +223,14 @@ class GitHubReleasesDistributionChannel:
         owns = self._external_client is None
         client = self._client()
         try:
-            resp = client.get(url)
-            if resp.status_code == 404:
+            rel = _http_get_json(
+                client,
+                url,
+                allow_loopback_http=self.allow_loopback_http,
+                allow_404=True,
+            )
+            if rel is None:
                 return None
-            resp.raise_for_status()
-            rel = resp.json()
             assets = {str(a.get("name") or ""): a for a in (rel.get("assets") or [])}
             man_asset = assets.get("manifest.json") or assets.get("release_manifest.json")
             sig_asset = assets.get("manifest.json.sig")
@@ -213,10 +240,11 @@ class GitHubReleasesDistributionChannel:
                     "GitHub Release is incomplete: requires manifest.json, manifest.json.sig, and *.db.gz asset."
                 )
             man_url = str(man_asset["browser_download_url"])
-            _validate_channel_url(man_url, allow_loopback_http=self.allow_loopback_http)
-            man_resp = client.get(man_url)
-            man_resp.raise_for_status()
-            manifest = man_resp.json()
+            manifest = _http_get_json(
+                client,
+                man_url,
+                allow_loopback_http=self.allow_loopback_http,
+            )
             return DistributionReleaseInfo(
                 channel_name=self.channel_name,
                 tag_name=str(rel.get("tag_name") or manifest.get("kb_release_version") or ""),
@@ -306,11 +334,14 @@ class HttpManifestDistributionChannel:
         owns = self._external_client is None
         client = self._client()
         try:
-            resp = client.get(self.index_url)
-            if resp.status_code == 404:
+            doc = _http_get_json(
+                client,
+                self.index_url,
+                allow_loopback_http=self.allow_loopback_http,
+                allow_404=True,
+            )
+            if doc is None:
                 return None
-            resp.raise_for_status()
-            doc = resp.json()
             return DistributionReleaseInfo(
                 channel_name=self.channel_name,
                 tag_name=str(doc.get("tag_name") or doc.get("kb_release_version") or ""),

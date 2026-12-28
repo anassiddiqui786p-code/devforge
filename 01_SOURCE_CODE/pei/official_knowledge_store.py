@@ -1854,15 +1854,21 @@ class OfficialKnowledgeExporter:
         ver: TrustVerificationResult = verify_manifest_signature(manifest, sig_b64, trust_ring=ring)
 
         man_text = json.dumps(manifest, indent=2, sort_keys=True)
-        man_path.write_text(man_text, encoding="utf-8")
-        rel_man_path.write_text(man_text, encoding="utf-8")
-        sig_path.write_text(sig_b64.strip() + "\n", encoding="utf-8")
+        man_bytes = man_text.encode("utf-8")
+        sig_bytes = (sig_b64.strip() + "\n").encode("utf-8")
+        man_path.write_bytes(man_bytes)
+        rel_man_path.write_bytes(man_bytes)
+        sig_path.write_bytes(sig_bytes)
 
-        man_sha = hashlib.sha256(man_text.encode("utf-8")).hexdigest()
-        sig_sha = hashlib.sha256((sig_b64.strip() + "\n").encode("utf-8")).hexdigest()
-        sums_path.write_text(
-            f"{gz_sha256}  {bundle_name}\n{man_sha}  manifest.json\n{man_sha}  release_manifest.json\n{sig_sha}  manifest.json.sig\n",
-            encoding="utf-8",
+        man_sha = hashlib.sha256(man_path.read_bytes()).hexdigest()
+        sig_sha = hashlib.sha256(sig_path.read_bytes()).hexdigest()
+        sums_path.write_bytes(
+            (
+                f"{gz_sha256}  {bundle_name}\n"
+                f"{man_sha}  manifest.json\n"
+                f"{man_sha}  release_manifest.json\n"
+                f"{sig_sha}  manifest.json.sig\n"
+            ).encode("utf-8"),
         )
         return {
             "bundle_dir": str(target_dir),
