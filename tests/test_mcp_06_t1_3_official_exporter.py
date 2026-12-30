@@ -94,7 +94,7 @@ def _seed_mixed_source_db(db_path: Path) -> ExperienceMemoryStore:
         verification_status="VERIFIED",
         quality_score=0.90,
         source_type="desktop",
-        source_reference="C:\\Users\\TestUser\\private_app",
+        source_reference="C:\\Users\\Anas\\private_app",
         tags=["private"],
     )
     mem.add_step("exp_personal_verified", action_type="note", action_description="Local note")

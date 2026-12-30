@@ -37,6 +37,7 @@ from .contracts import (
     ListSessionsInput,
     PROMPT_DEFINITIONS,
     SESSION_TOOL_DEFINITIONS,
+    SWARM_TOOL_DEFINITIONS,
     SearchKnowledgeInput,
     SessionCancelInput,
     SessionEndInput,
@@ -46,6 +47,14 @@ from .contracts import (
     SessionStartInput,
     SessionStatusInput,
     StatusInput,
+    SwarmCancelTaskInput,
+    SwarmCreateTaskInput,
+    SwarmExecuteTaskInput,
+    SwarmGetAgentStatusInput,
+    SwarmGetExecutionPlanInput,
+    SwarmGetTaskInput,
+    SwarmGetVerificationReportInput,
+    SwarmResumeTaskInput,
     TOOL_DEFINITIONS,
     TechnologyCapabilitiesInput,
 )
@@ -59,7 +68,7 @@ from .session_store import SessionCaptureStore
 
 
 SERVER_NAME = "devforge-intelligence"
-SERVER_VERSION = "0.6.0"
+SERVER_VERSION = "0.6.1"
 
 _FINGERPRINT_RELPATHS = (
     "01_SOURCE_CODE/mcp_server/__main__.py",
@@ -78,6 +87,14 @@ _FINGERPRINT_RELPATHS = (
     "01_SOURCE_CODE/pei/official_signing.py",
     "01_SOURCE_CODE/pei/official_knowledge_store.py",
     "01_SOURCE_CODE/pei/official_update_manager.py",
+    "01_SOURCE_CODE/swarm/consent.py",
+    "01_SOURCE_CODE/swarm/inference_gateway.py",
+    "01_SOURCE_CODE/swarm/mcp_dispatch.py",
+    "01_SOURCE_CODE/swarm/models.py",
+    "01_SOURCE_CODE/swarm/orchestrator.py",
+    "01_SOURCE_CODE/swarm/registry.py",
+    "01_SOURCE_CODE/swarm/smolswarm_adapter.py",
+    "01_SOURCE_CODE/swarm/smolswarm_orchestration.py",
 )
 
 
@@ -111,6 +128,8 @@ class DevForgeReadOnlyMcpService:
         staging_dir: Optional[Path] = None,
         official_root: Optional[Path] = None,
         official_trust_ring: Optional[Any] = None,
+        enable_swarm_tools: Optional[bool] = None,
+        swarm_db_path: Optional[Path] = None,
     ) -> None:
         if access_mode not in ("read_only", "session_capture", "learning_curate"):
             raise ValueError(f"Unsupported MCP access_mode: {access_mode!r}")
@@ -146,24 +165,46 @@ class DevForgeReadOnlyMcpService:
         if self.access_mode in ("session_capture", "learning_curate"):
             self.session_store = SessionCaptureStore(self.memory, staging_dir=staging_dir)
 
+        self._swarm_db_path = Path(swarm_db_path) if swarm_db_path is not None else None
+        if enable_swarm_tools is None:
+            import os
+
+            self.enable_swarm_tools = os.environ.get("DEVFORGE_ENABLE_SWARM_MCP", "").strip() == "1"
+        else:
+            self.enable_swarm_tools = bool(enable_swarm_tools)
+        self._swarm_dispatcher: Optional[Any] = None
+
         active_defs = list(TOOL_DEFINITIONS)
         if self.access_mode in ("session_capture", "learning_curate"):
             active_defs.extend(SESSION_TOOL_DEFINITIONS)
         if self.access_mode == "learning_curate":
             active_defs.extend(LEARNING_TOOL_DEFINITIONS)
+        if self.enable_swarm_tools:
+            active_defs.extend(SWARM_TOOL_DEFINITIONS)
         self.active_tool_definitions = active_defs
         self._tool_map = {t.name: t for t in active_defs}
+
+    def _get_swarm_dispatcher(self) -> Any:
+        if self._swarm_dispatcher is None:
+            from swarm.mcp_dispatch import SwarmMcpDispatcher
+
+            self._swarm_dispatcher = SwarmMcpDispatcher(swarm_db_path=self._swarm_db_path)
+        return self._swarm_dispatcher
 
     def close(self) -> None:
         """Flush any queued opt-in session events and close SQLite connections cleanly."""
         try:
-            if self.session_store is not None:
-                self.session_store.flush_all()
+            if self._swarm_dispatcher is not None:
+                self._swarm_dispatcher.close()
         finally:
             try:
-                self.official_holder.close()
+                if self.session_store is not None:
+                    self.session_store.flush_all()
             finally:
-                self.memory.close()
+                try:
+                    self.official_holder.close()
+                finally:
+                    self.memory.close()
 
     def invoke_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Validate tool authorization, mode, and arguments, then dispatch safely."""
@@ -196,6 +237,68 @@ class DevForgeReadOnlyMcpService:
         if name == "devforge_get_learning_report":
             parsed_r = LearningReportInput.model_validate(raw_args)
             return self.get_learning_report(parsed_r)
+
+        # --- Opt-in Lazy Swarm Tools (DF-SWARM-001 Stage 6) ---
+        if name == "swarm_create_task":
+            inp_sc = SwarmCreateTaskInput.model_validate(raw_args)
+            res = self._get_swarm_dispatcher().create_task(
+                objective=inp_sc.objective,
+                description=inp_sc.description,
+                priority=inp_sc.priority,
+                execution_mode=inp_sc.execution_mode,
+                technology_ids=inp_sc.technology_ids,
+                auto_plan=inp_sc.auto_plan,
+                require_verified_capabilities=inp_sc.require_verified_capabilities,
+            )
+            return sanitize_output_payload(res, include_untrusted_notice=False)
+        if name == "swarm_get_task":
+            inp_sg = SwarmGetTaskInput.model_validate(raw_args)
+            return sanitize_output_payload(
+                self._get_swarm_dispatcher().get_task(task_id=inp_sg.task_id),
+                include_untrusted_notice=False,
+            )
+        if name == "swarm_get_agent_status":
+            inp_sa = SwarmGetAgentStatusInput.model_validate(raw_args)
+            return sanitize_output_payload(
+                self._get_swarm_dispatcher().get_agent_status(agent_id=inp_sa.agent_id),
+                include_untrusted_notice=False,
+            )
+        if name == "swarm_cancel_task":
+            inp_sx = SwarmCancelTaskInput.model_validate(raw_args)
+            return sanitize_output_payload(
+                self._get_swarm_dispatcher().cancel_task(task_id=inp_sx.task_id, reason=inp_sx.reason),
+                include_untrusted_notice=False,
+            )
+        if name == "swarm_get_execution_plan":
+            inp_sp = SwarmGetExecutionPlanInput.model_validate(raw_args)
+            return sanitize_output_payload(
+                self._get_swarm_dispatcher().get_execution_plan(task_id=inp_sp.task_id),
+                include_untrusted_notice=False,
+            )
+        if name == "swarm_get_verification_report":
+            inp_sv = SwarmGetVerificationReportInput.model_validate(raw_args)
+            return sanitize_output_payload(
+                self._get_swarm_dispatcher().get_verification_report(task_id=inp_sv.task_id),
+                include_untrusted_notice=False,
+            )
+        if name == "swarm_execute_task":
+            inp_se = SwarmExecuteTaskInput.model_validate(raw_args)
+            return sanitize_output_payload(
+                self._get_swarm_dispatcher().execute_task(
+                    task_id=inp_se.task_id,
+                    user_approved_execution=inp_se.user_approved_execution,
+                ),
+                include_untrusted_notice=False,
+            )
+        if name == "swarm_resume_task":
+            inp_sr = SwarmResumeTaskInput.model_validate(raw_args)
+            return sanitize_output_payload(
+                self._get_swarm_dispatcher().resume_task(
+                    task_id=inp_sr.task_id,
+                    user_approved_execution=inp_sr.user_approved_execution,
+                ),
+                include_untrusted_notice=False,
+            )
 
         # --- Opt-In Session Capture Tools (MCP-03) ---
         if self.session_store is None or self.access_mode not in ("session_capture", "learning_curate"):

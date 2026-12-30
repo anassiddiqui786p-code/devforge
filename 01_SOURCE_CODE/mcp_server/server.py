@@ -231,6 +231,8 @@ async def serve_stdio(
     access_mode: str = "read_only",
     staging_dir: Optional[Path] = None,
     official_root: Optional[Path] = None,
+    enable_swarm_tools: Optional[bool] = None,
+    swarm_db_path: Optional[Path] = None,
 ) -> int:
     """Start the bounded DevForge MCP STDIO server cleanly until client EOF."""
     service = DevForgeReadOnlyMcpService(
@@ -240,6 +242,8 @@ async def serve_stdio(
         access_mode=access_mode,  # type: ignore[arg-type]
         staging_dir=staging_dir,
         official_root=official_root,
+        enable_swarm_tools=enable_swarm_tools,
+        swarm_db_path=swarm_db_path,
     )
     server = build_mcp_server(service)
     init_opts = server.create_initialization_options()

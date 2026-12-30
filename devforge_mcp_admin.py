@@ -41,6 +41,14 @@ from pei.official_knowledge_store import (  # noqa: E402
 from pei.official_update_manager import OfficialKnowledgeUpdateManager  # noqa: E402
 from pei.official_signing import Ed25519KeyManager, default_signing_vault_path  # noqa: E402
 from pei.official_trust_roots import TrustRootRing, get_embedded_trust_ring  # noqa: E402
+from updates.release_pipeline import (  # noqa: E402
+    OwnerReleaseApproval,
+    ReleaseValidationEvidence,
+    authorize_unified_publication,
+    classify_affected_channels,
+    package_signed_desktop_release,
+    prepare_unified_release_packet,
+)
 
 
 def _prompt_new_passphrase(reader: Callable[[str], str] = getpass.getpass) -> str:
@@ -141,6 +149,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_sj.add_argument("--remote-url", required=True)
     p_sj.add_argument("--version", default="1.0.0")
     p_sj.add_argument("--out-file", required=True)
+
+    # DF-UPDATE-001 Owner-Controlled Multi-Channel Release Commands
+    p_crc = sub.add_parser("classify-release-channels", help="Classify which distribution channels are affected by owner changes")
+    p_crc.add_argument("--categories", default="", help="Comma-separated change categories")
+    p_crc.add_argument("--paths", default="", help="Comma-separated changed paths")
+
+    p_pur = sub.add_parser("prepare-unified-release", help="Prepare multi-channel release artifacts and owner review packet")
+    p_pur.add_argument("--version", required=True)
+    p_pur.add_argument("--revision", type=int, required=True)
+    p_pur.add_argument("--channels", required=True, help="Comma-separated channels: desktop,mcp_server,engineering_intelligence")
+    p_pur.add_argument("--change-summary", required=True)
+    p_pur.add_argument("--release-notes", required=True)
+    p_pur.add_argument("--tests", required=True, help="Comma-separated executed test suites")
+    p_pur.add_argument("--tests-passed", action="store_true")
+    p_pur.add_argument("--audit-passed", action="store_true")
+    p_pur.add_argument("--audit-summary", default="Independent QA and security audit passed")
+    p_pur.add_argument("--out-dir", required=True)
+
+    p_aur = sub.add_parser("authorize-unified-release", help="Validate explicit owner approval against prepared release packet")
+    p_aur.add_argument("--packet-file", required=True)
+    p_aur.add_argument("--owner-id", required=True)
+    p_aur.add_argument("--reference", required=True)
+    p_aur.add_argument("--approved-channels", required=True)
+    p_aur.add_argument("--approve", action="store_true")
     return parser
 
 
@@ -341,6 +373,61 @@ def main(
         out_s.parent.mkdir(parents=True, exist_ok=True)
         out_s.write_text(json.dumps(doc, indent=2), encoding="utf-8")
         print(json.dumps({"status": "OK", "server_json": doc, "out_file": str(out_s)}, indent=2))
+        return 0
+
+    if args.command == "classify-release-channels":
+        cats = [c.strip() for c in args.categories.split(",") if c.strip()]
+        paths = [p.strip() for p in args.paths.split(",") if p.strip()]
+        print(json.dumps({"status": "OK", "affected_channels": classify_affected_channels(cats, paths)}, indent=2))
+        return 0
+
+    if args.command == "prepare-unified-release":
+        chans = [c.strip() for c in args.channels.split(",") if c.strip()]
+        tests = [t.strip() for t in args.tests.split(",") if t.strip()]
+        validation = ReleaseValidationEvidence(
+            tests_executed=tests,
+            tests_passed=bool(args.tests_passed),
+            security_audit_passed=bool(args.audit_passed),
+            security_audit_summary=args.audit_summary,
+        )
+        validation.validate()
+        out_dir = Path(args.out_dir)
+        artifacts: dict[str, Any] = {}
+        if "desktop" in chans:
+            artifacts["desktop"] = package_signed_desktop_release(
+                source_root=BASE_DIR,
+                out_dir=out_dir / "desktop",
+                desktop_version=args.version,
+                monotonic_revision=args.revision,
+                key_manager=mgr,
+                release_notes=args.release_notes,
+                trust_ring=trust_ring,
+            )
+        pkt = prepare_unified_release_packet(
+            version=args.version,
+            affected_channels=chans,
+            change_summary=args.change_summary,
+            release_notes=args.release_notes,
+            validation=validation,
+            artifacts=artifacts,
+            out_dir=out_dir,
+        )
+        print(json.dumps({"status": "OK", "release_packet": pkt}, indent=2))
+        return 0
+
+    if args.command == "authorize-unified-release":
+        pkt = json.loads(Path(args.packet_file).read_text(encoding="utf-8"))
+        app_chs = [c.strip() for c in args.approved_channels.split(",") if c.strip()]
+        res = authorize_unified_publication(
+            release_packet=pkt,
+            approval=OwnerReleaseApproval(
+                approved=bool(args.approve),
+                owner_id=args.owner_id,
+                approval_reference=args.reference,
+                approved_channels=app_chs,
+            ),
+        )
+        print(json.dumps({"status": "OK", "authorization": res}, indent=2))
         return 0
 
     return 2

@@ -24,9 +24,15 @@ from pathlib import Path
 import shutil
 import sqlite3
 import threading
+import time
 import uuid
 import zipfile
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 if TYPE_CHECKING:
     from .official_distribution import DistributionChannel
@@ -39,7 +45,7 @@ from .official_trust_roots import (
 )
 
 SUPPORTED_KB_FORMAT_VERSION = 1
-DEFAULT_DEVFORGE_APP_VERSION = "0.6.0"
+DEFAULT_DEVFORGE_APP_VERSION = "0.6.1"
 
 _FORBIDDEN_LAYER_A_FALLBACK = frozenset(
     {
@@ -94,15 +100,127 @@ def _parse_semver(ver: str) -> Tuple[int, ...]:
     return tuple(parts[:3])
 
 
+_PROCESS_THREAD_LOCKS_GUARD = threading.Lock()
+_PROCESS_THREAD_LOCKS: Dict[str, threading.RLock] = {}
+_LOCK_HELD_DEPTH = threading.local()
+
+
+def _get_process_thread_lock(lock_path: Path) -> threading.RLock:
+    key = str(lock_path.resolve()).lower()
+    with _PROCESS_THREAD_LOCKS_GUARD:
+        lock = _PROCESS_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROCESS_THREAD_LOCKS[key] = lock
+        return lock
+
+
+class CrossProcessFileLock:
+    """
+    Reentrant per-thread + OS cross-process advisory file lock (`msvcrt.locking` on Windows,
+    `fcntl.flock` on POSIX) preventing lost updates and Windows `WinError 5` races.
+    """
+
+    def __init__(self, lock_path: Path, timeout_s: float = 15.0) -> None:
+        self.lock_path = Path(lock_path)
+        self.timeout_s = max(0.5, float(timeout_s))
+        self._thread_lock = _get_process_thread_lock(self.lock_path)
+        self._fh: Optional[Any] = None
+        self._reentrant_outer = False
+
+    def __enter__(self) -> "CrossProcessFileLock":
+        self._thread_lock.acquire()
+        key = str(self.lock_path.resolve()).lower()
+        depths = getattr(_LOCK_HELD_DEPTH, "counts", None)
+        if depths is None:
+            depths = {}
+            _LOCK_HELD_DEPTH.counts = depths
+        if depths.get(key, 0) > 0:
+            depths[key] += 1
+            self._reentrant_outer = True
+            return self
+
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(self.lock_path, "a+b")
+        try:
+            if os.name == "nt":
+                fh.seek(0, os.SEEK_END)
+                if fh.tell() == 0:
+                    fh.write(b"0")
+                    fh.flush()
+            deadline = time.monotonic() + self.timeout_s
+            while True:
+                try:
+                    if os.name == "nt":
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out acquiring lock {self.lock_path}: {exc}") from exc
+                    time.sleep(0.015)
+            self._fh = fh
+            depths[key] = 1
+            return self
+        except Exception:
+            try:
+                fh.close()
+            except OSError:
+                pass
+            self._thread_lock.release()
+            raise
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        key = str(self.lock_path.resolve()).lower()
+        depths = getattr(_LOCK_HELD_DEPTH, "counts", {})
+        try:
+            if self._reentrant_outer:
+                depths[key] = max(0, depths.get(key, 1) - 1)
+            else:
+                depths[key] = 0
+                if self._fh is not None:
+                    try:
+                        if os.name == "nt":
+                            self._fh.seek(0)
+                            msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    try:
+                        self._fh.close()
+                    except OSError:
+                        pass
+                    self._fh = None
+        finally:
+            self._thread_lock.release()
+
+
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
     raw = json.dumps(payload, indent=2, sort_keys=True)
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(raw)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def _safe_rmtree(path: Path) -> bool:
@@ -152,6 +270,7 @@ class OfficialKnowledgeUpdateManager:
         self.supported_kb_format_version = int(supported_kb_format_version)
         self.app_version = str(app_version)
         self._lock = threading.RLock()
+        self._os_lock_path = self.official_root / ".official_update.lock"
 
     def _check_app_version_bounds(self, manifest: Dict[str, Any]) -> None:
         cur_v = _parse_semver(self.app_version)
@@ -179,21 +298,22 @@ class OfficialKnowledgeUpdateManager:
         error: str = "",
     ) -> None:
         try:
-            hist = self.get_update_history()
-            hist.append(
-                {
-                    "timestamp_utc": _utc_now_iso(),
-                    "action": action,
-                    "status": status,
-                    "release_id": release_id,
-                    "kb_release_version": kb_release_version,
-                    "monotonic_revision": int(monotonic_revision),
-                    "source_mode": source_mode,
-                    "key_id": key_id,
-                    "error": error[:400],
-                }
-            )
-            _atomic_write_json(self.history_path, {"entries": hist[-50:]})
+            with self._lock, CrossProcessFileLock(self._os_lock_path):
+                hist = self.get_update_history()
+                hist.append(
+                    {
+                        "timestamp_utc": _utc_now_iso(),
+                        "action": action,
+                        "status": status,
+                        "release_id": release_id,
+                        "kb_release_version": kb_release_version,
+                        "monotonic_revision": int(monotonic_revision),
+                        "source_mode": source_mode,
+                        "key_id": key_id,
+                        "error": error[:400],
+                    }
+                )
+                _atomic_write_json(self.history_path, {"entries": hist[-50:]})
         except OSError:
             pass
 
@@ -346,7 +466,7 @@ class OfficialKnowledgeUpdateManager:
             self._append_history(action="install", status="FAILED", source_mode=source_mode, error=str(exc))
             raise
 
-        with self._lock:
+        with self._lock, CrossProcessFileLock(self._os_lock_path):
             self.recover_interrupted_state()
             current = self.read_active_pointer(strict=True)
             new_rev = int(manifest["monotonic_revision"])
@@ -475,7 +595,7 @@ class OfficialKnowledgeUpdateManager:
 
     def rollback_to_previous(self, *, target_release_id: Optional[str] = None) -> Dict[str, Any]:
         """Verify previous immutable release directory cleanly and atomically roll back `active_release.json`."""
-        with self._lock:
+        with self._lock, CrossProcessFileLock(self._os_lock_path):
             current = self.read_active_pointer()
             if current is None:
                 raise RollbackUnavailableError("No active official release pointer exists.")

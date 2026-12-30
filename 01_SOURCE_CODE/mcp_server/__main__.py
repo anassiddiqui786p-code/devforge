@@ -50,6 +50,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--profile", choices=["local_http_test", "staging", "production"], default="local_http_test")
     parser.add_argument("--official-root", type=str, default=None, help="Optional Layer-A official root directory")
     parser.add_argument("--auth-db-path", type=str, default=None, help="Optional remote OAuth/token SQLite DB")
+    parser.add_argument("--enable-swarm", action="store_true", help="Enable additive lazy-loaded Swarm MCP tools")
+    parser.add_argument("--swarm-db-path", type=str, default=None, help="Optional isolated Swarm runtime SQLite DB path")
     return parser.parse_args(argv)
 
 
@@ -71,6 +73,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     db_path = Path(args.db_path) if args.db_path else None
     staging_dir = Path(args.staging_dir) if args.staging_dir else None
     official_root = Path(args.official_root) if args.official_root else None
+    swarm_db_path = Path(args.swarm_db_path) if getattr(args, "swarm_db_path", None) else None
     try:
         return anyio.run(
             lambda: serve_stdio(
@@ -80,6 +83,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 access_mode=args.mode,
                 staging_dir=staging_dir,
                 official_root=official_root,
+                enable_swarm_tools=True if getattr(args, "enable_swarm", False) else None,
+                swarm_db_path=swarm_db_path,
             )
         )
     except KeyboardInterrupt:

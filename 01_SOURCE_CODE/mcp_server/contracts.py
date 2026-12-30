@@ -477,6 +477,151 @@ LEARNING_TOOL_DEFINITIONS: List[ToolDefinition] = [
 ]
 
 
+class SwarmCreateTaskInput(_StrictBase):
+    objective: str = Field(..., min_length=3, max_length=MAX_QUERY_CHARS, description="Primary software engineering objective for the Swarm.")
+    description: str = Field(default="", max_length=MAX_QUERY_CHARS, description="Optional extended task context.")
+    priority: Literal["P0_CRITICAL", "P1_HIGH", "P2_NORMAL", "P3_BACKGROUND"] = Field(default="P2_NORMAL")
+    execution_mode: Literal["ADAPTIVE", "SEQUENTIAL", "BOUNDED_PARALLEL"] = Field(default="ADAPTIVE")
+    technology_ids: Optional[List[str]] = Field(default=None, max_length=12)
+    auto_plan: bool = Field(default=True, description="Automatically generate DAG execution plan upon creation.")
+    require_verified_capabilities: bool = Field(default=True, description="Enforce VERIFIED agent capabilities during planning.")
+
+    @field_validator("objective", "description")
+    @classmethod
+    def _v_swarm_text(cls, v: str, info: Any) -> str:
+        if info.field_name == "description" and not v.strip():
+            return ""
+        return sanitize_query_text(v)
+
+
+class SwarmGetTaskInput(_StrictBase):
+    task_id: str = Field(..., min_length=3, max_length=96)
+
+    @field_validator("task_id")
+    @classmethod
+    def _v_tid(cls, v: str) -> str:
+        cleaned = sanitize_filter_token(v, field_name="task_id")
+        if not cleaned:
+            raise ValueError("task_id must not be empty.")
+        return cleaned
+
+
+class SwarmGetAgentStatusInput(_StrictBase):
+    agent_id: Optional[str] = Field(default=None, max_length=96)
+
+    @field_validator("agent_id")
+    @classmethod
+    def _v_aid(cls, v: Optional[str]) -> Optional[str]:
+        return sanitize_filter_token(v, field_name="agent_id")
+
+
+class SwarmCancelTaskInput(_StrictBase):
+    task_id: str = Field(..., min_length=3, max_length=96)
+    reason: str = Field(default="Cancelled via MCP caller.", min_length=2, max_length=240)
+
+    @field_validator("task_id")
+    @classmethod
+    def _v_ctid(cls, v: str) -> str:
+        cleaned = sanitize_filter_token(v, field_name="task_id")
+        if not cleaned:
+            raise ValueError("task_id must not be empty.")
+        return cleaned
+
+
+class SwarmGetExecutionPlanInput(_StrictBase):
+    task_id: str = Field(..., min_length=3, max_length=96)
+
+    @field_validator("task_id")
+    @classmethod
+    def _v_ptid(cls, v: str) -> str:
+        cleaned = sanitize_filter_token(v, field_name="task_id")
+        if not cleaned:
+            raise ValueError("task_id must not be empty.")
+        return cleaned
+
+
+class SwarmGetVerificationReportInput(_StrictBase):
+    task_id: str = Field(..., min_length=3, max_length=96)
+
+    @field_validator("task_id")
+    @classmethod
+    def _v_vtid(cls, v: str) -> str:
+        cleaned = sanitize_filter_token(v, field_name="task_id")
+        if not cleaned:
+            raise ValueError("task_id must not be empty.")
+        return cleaned
+
+
+class SwarmExecuteTaskInput(_StrictBase):
+    task_id: str = Field(..., min_length=3, max_length=96)
+    user_approved_execution: bool = Field(default=False, description="Must be explicitly True to authorize execution.")
+
+    @field_validator("task_id")
+    @classmethod
+    def _v_etid(cls, v: str) -> str:
+        cleaned = sanitize_filter_token(v, field_name="task_id")
+        if not cleaned:
+            raise ValueError("task_id must not be empty.")
+        return cleaned
+
+
+class SwarmResumeTaskInput(_StrictBase):
+    task_id: str = Field(..., min_length=3, max_length=96)
+    user_approved_execution: bool = Field(default=False, description="Must be explicitly True to authorize resuming execution.")
+
+    @field_validator("task_id")
+    @classmethod
+    def _v_rtid(cls, v: str) -> str:
+        cleaned = sanitize_filter_token(v, field_name="task_id")
+        if not cleaned:
+            raise ValueError("task_id must not be empty.")
+        return cleaned
+
+
+SWARM_TOOL_DEFINITIONS: List[ToolDefinition] = [
+    ToolDefinition(
+        name="swarm_create_task",
+        description="Create and optionally plan a DevForge Hybrid Swarm task lazily without eager local model initialization.",
+        input_model=SwarmCreateTaskInput,
+    ),
+    ToolDefinition(
+        name="swarm_get_task",
+        description="Inspect current lifecycle status and metadata of a Swarm task.",
+        input_model=SwarmGetTaskInput,
+    ),
+    ToolDefinition(
+        name="swarm_get_agent_status",
+        description="Inspect Swarm registered agent roles, lazy component states, and ResourceGovernor headroom.",
+        input_model=SwarmGetAgentStatusInput,
+    ),
+    ToolDefinition(
+        name="swarm_cancel_task",
+        description="Cancel a queued or running Swarm task safely.",
+        input_model=SwarmCancelTaskInput,
+    ),
+    ToolDefinition(
+        name="swarm_get_execution_plan",
+        description="Inspect the DAG execution plan, step dependencies, and assigned Swarm agent roles for a task.",
+        input_model=SwarmGetExecutionPlanInput,
+    ),
+    ToolDefinition(
+        name="swarm_get_verification_report",
+        description="Retrieve the evidence-backed VerificationReport for a Swarm task.",
+        input_model=SwarmGetVerificationReportInput,
+    ),
+    ToolDefinition(
+        name="swarm_execute_task",
+        description="Execute a planned Swarm task via SharedInferenceGateway under explicit user execution approval.",
+        input_model=SwarmExecuteTaskInput,
+    ),
+    ToolDefinition(
+        name="swarm_resume_task",
+        description="Resume an interrupted or partially completed Swarm task from persisted SQLite step checkpoints.",
+        input_model=SwarmResumeTaskInput,
+    ),
+]
+
+
 @dataclass(frozen=True)
 class ResourceDefinition:
     uri: str

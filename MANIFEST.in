@@ -4,6 +4,9 @@ recursive-include 01_SOURCE_CODE/mcp_server *.py
 recursive-include 01_SOURCE_CODE/pei *.py
 recursive-include 01_SOURCE_CODE/ceicle *.py
 recursive-include 01_SOURCE_CODE/research *.py
+recursive-include 01_SOURCE_CODE/updates *.py
+recursive-include 01_SOURCE_CODE/swarm *.py
+recursive-include 01_SOURCE_CODE/inference *.py
 
 # Exclude development-only / personal historical project modules & local artifacts
 exclude 01_SOURCE_CODE/pei/*_curriculum.py
